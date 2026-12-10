@@ -1,0 +1,71 @@
+
+name: Build NetSpeedTray with HWiNFO
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Apply HWiNFO patch
+        shell: pwsh
+        run: |
+          $patch = "$env:ProgramFiles\Git\usr\bin\patch.exe"
+
+          if (!(Test-Path $patch)) {
+            throw "Git patch utility was not found."
+          }
+
+          if (!(Test-Path "NetSpeedTray-HWiNFO.patch")) {
+            throw "HWiNFO patch file was not found."
+          }
+
+          & $patch -p2 --batch --forward -i "NetSpeedTray-HWiNFO.patch"
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to apply HWiNFO patch."
+          }
+
+          if (!(Test-Path "src/netspeedtray/core/hwinfo_shared_memory.py")) {
+            throw "HWiNFO source file is missing after patch application."
+          }
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          .\.venv\Scripts\python.exe -m pip install --upgrade pip
+          .\.venv\Scripts\python.exe -m pip install -r dev-requirements.txt
+
+      - name: Check Python syntax
+        shell: pwsh
+        run: |
+          .\.venv\Scripts\python.exe -m compileall -q src
+          if ($LASTEXITCODE -ne 0) {
+            throw "Python syntax check failed."
+          }
+
+      - name: Build executable
+        shell: cmd
+        run: build\build-exe-only.bat
+
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetSpeedTray-HWiNFO-Windows
+          path: build/exe/NetSpeedTray-v*.exe
+          if-no-files-found: error
+          retention-days: 14
