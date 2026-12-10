@@ -20,7 +20,6 @@ jobs:
         with:
           python-version: "3.13"
 
-
       - name: Apply HWiNFO patch
         shell: pwsh
         run: |
