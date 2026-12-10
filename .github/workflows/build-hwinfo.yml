@@ -94,6 +94,16 @@ jobs:
         shell: cmd
         run: build\build-exe-only.bat
 
+      - name: Show PyInstaller build log
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path "build/build_log.txt") {
+            Get-Content "build/build_log.txt" -Tail 200
+          } else {
+            Write-Host "Build log was not found."
+          }
+
       - name: Upload executable
         uses: actions/upload-artifact@v4
         with:
