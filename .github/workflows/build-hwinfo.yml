@@ -95,6 +95,12 @@ jobs:
         shell: cmd
         run: build\build-exe-only.bat
 
+      - name: Build portable ZIP
+        shell: cmd
+        run: |
+          set NST_SKIP_INSTALLER=1
+          build\build.bat
+
       - name: Show PyInstaller build log
         if: always()
         shell: pwsh
@@ -110,5 +116,13 @@ jobs:
         with:
           name: NetSpeedTray-HWiNFO-Windows
           path: build/exe/NetSpeedTray-v*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload portable ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetSpeedTray-HWiNFO-Portable
+          path: dist/NetSpeedTray-*/*.zip
           if-no-files-found: error
           retention-days: 14
