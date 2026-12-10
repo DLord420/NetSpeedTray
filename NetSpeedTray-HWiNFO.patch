@@ -1,0 +1,653 @@
+diff -ruN patch_a/NetSpeedTray-2.2.2/HWINFO_TESTING.md patch_b/NetSpeedTray-2.2.2/HWINFO_TESTING.md
+--- patch_a/NetSpeedTray-2.2.2/HWINFO_TESTING.md	1970-01-01 00:00:00.000000000 +0000
++++ patch_b/NetSpeedTray-2.2.2/HWINFO_TESTING.md	2026-12-10 13:22:14.617705463 +0000
+@@ -0,0 +1,46 @@
++# HWiNFO CPU temperature source (prototype)
++
++This source tree adds an optional HWiNFO64 shared-memory reader for CPU temperature.
++It does not bundle or install a hardware-monitoring driver. HWiNFO64 must be running
++with **Settings -> Shared Memory Support** enabled.
++
++## CPU temperature source order
++
++1. LibreHardwareMonitor HTTP (existing behavior)
++2. HWiNFO64 shared memory (`CPU Package`, then `Core Max` fallback)
++3. LibreHardwareMonitor / OpenHardwareMonitor WMI (existing behavior)
++4. Windows PDH ACPI thermal zones (existing behavior)
++5. Windows ACPI WMI thermal zones (existing behavior)
++
++Only temperature readings belonging to a sensor group identified as a CPU are accepted.
++This deliberately prevents a GPU reading labelled `Core` from being reported as CPU
++(the original NetSpeedTray issue #237). The reader validates the shared-memory header,
++uses the element strides reported by HWiNFO, checks the sensor-poll timestamp, and opens
++and closes the mapping on each poll so a dead HWiNFO mapping is not held across restarts.
++
++HWiNFO Free stops publishing shared memory after approximately 12 hours. When its data
++becomes stale or unavailable, NetSpeedTray falls through to its existing sensor sources.
++
++## Build a separate test executable on Windows
++
++Use the repository's existing Windows virtual environment and dependencies:
++
++```powershell
++cd .\build
++.\build-exe-only.bat
++```
++
++The output is `build\exe\NetSpeedTray-v2.2.2.exe`. Keep the existing NetSpeedTray
++installation untouched and run this executable separately for testing. The EXE-only
++script requires the repository-root `.venv` (or the `NST_VENV` environment override)
++and PyInstaller already installed in that environment.
++
++## Tests
++
++The new parser tests are in `src/netspeedtray/tests/unit/test_hwinfo_shared_memory.py`.
++Run the full unit suite from the repository root with the project's development
++environment:
++
++```powershell
++.\.venv\Scripts\python.exe -m pytest src\netspeedtray\tests\unit\test_hwinfo_shared_memory.py src\netspeedtray\tests\unit\test_cpu_temp_source_order.py src\netspeedtray\tests\unit\test_cpu_temp_sensor_selection.py
++```
+diff -ruN patch_a/NetSpeedTray-2.2.2/README.md patch_b/NetSpeedTray-2.2.2/README.md
+--- patch_a/NetSpeedTray-2.2.2/README.md	2026-12-04 20:01:36.000000000 +0000
++++ patch_b/NetSpeedTray-2.2.2/README.md	2026-12-10 13:21:14.382643218 +0000
+@@ -169,24 +169,24 @@
+ 
+ **Utilization is always free.** CPU, GPU, RAM, and VRAM **usage** read natively through Windows performance counters and psutil - no admin, no helper, all vendors. That part just works.
+ 
+-**Temperatures and power are the nuanced bit.** NetSpeedTray reads what Windows and your drivers expose on their own, and when [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) (LHM) is running it prefers LHM's sensors, which are the accurate ones for CPU temperature. Whether you need LHM depends on your hardware:
++**Temperatures and power are the nuanced bit.** NetSpeedTray reads what Windows and your drivers expose on their own. For accurate CPU temperature it can use [HWiNFO64](https://www.hwinfo.com/) shared memory (when HWiNFO is running with Shared Memory Support enabled) or [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) (LHM). Whether you need a sensor provider depends on your hardware:
+ 
+-| Reading | Works natively (no helper, no admin) | Needs LHM (run as admin) for full coverage |
++| Reading | Works natively (no helper, no admin) | Needs a sensor provider for full coverage |
+ |---|---|---|
+ | CPU / GPU / RAM / VRAM **usage %** | ✅ always | - |
+ | **GPU temperature** | ✅ NVIDIA (via `nvidia-smi`) | AMD & Intel discrete GPUs |
+ | **GPU power** | ✅ NVIDIA + Intel iGPU | AMD GPUs |
+-| **CPU temperature** | ⚠️ only if your board exposes ACPI thermal zones | AMD Ryzen, and boards without usable zones |
++| **CPU temperature** | ⚠️ only if your board exposes ACPI thermal zones | HWiNFO64 (Shared Memory Support) or LHM for accurate CPU Package readings |
+ | **CPU power** | ✅ Intel (RAPL) | AMD CPUs |
+ 
+-**In plain terms:** on a typical **NVIDIA + Intel** PC you'll see most temps and power without installing anything. If you have an **AMD CPU**, accurate CPU temperature and power realistically need LHM. To enable it, install **[LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/latest)**, run it **as Administrator**, and turn on **Options → Remote Web Server** (v0.9.5 and newer; port 8085) - NetSpeedTray detects it automatically and temps and power across all vendors light up. NetSpeedTray only ever asks `127.0.0.1`, but LHM up to v0.9.6 listens on every interface, so **don't open its port in your firewall**, and pick 127.0.0.1 once a newer LHM offers it. If you turn on its authentication, enter the same user name and password in **Settings → Hardware**. On a PC with two or more GPUs, pick the one to show in **Settings → Hardware** (Automatic follows the busiest); its temperature and power then come only from a sensor of that GPU's maker, and the hover card lists every GPU from its own sensors ([#236](https://github.com/erez-c137/NetSpeedTray/issues/236)).
++**In plain terms:** if you already use HWiNFO64, enable **Settings → Shared Memory Support** and leave HWiNFO running; NetSpeedTray can read CPU Package temperature directly without LHM. HWiNFO Free stops publishing shared memory after 12 hours, so it must be restarted to resume. Alternatively, install **[LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/latest)**, run it **as Administrator**, and turn on **Options → Remote Web Server** (v0.9.5 and newer; port 8085) - NetSpeedTray detects it automatically and temps and power across all vendors light up. NetSpeedTray only ever asks `127.0.0.1`, but LHM up to v0.9.6 listens on every interface, so **don't open its port in your firewall**, and pick 127.0.0.1 once a newer LHM offers it. If you turn on its authentication, enter the same user name and password in **Settings → Hardware**. On a PC with two or more GPUs, pick the one to show in **Settings → Hardware** (Automatic follows the busiest); its temperature and power then come only from a sensor of that GPU's maker, and the hover card lists every GPU from its own sensors ([#236](https://github.com/erez-c137/NetSpeedTray/issues/236)).
+ 
+ On a hybrid (Optimus) laptop, the NVIDIA GPU's temperature and power show while it's awake - NetSpeedTray lets it sleep rather than wake it to read them.
+ 
+ > NetSpeedTray itself **never runs as admin and never ships a kernel driver.** Reading CPU/GPU die
+-> temperatures requires a driver that Windows doesn't expose to normal apps; LHM provides that driver and
+-> publishes the values, which NetSpeedTray simply reads - from LHM's local web server on v0.9.5 and newer
+-> (`127.0.0.1` only, never through a proxy), or over WMI on v0.9.4 and older. Your choice, fully optional.
++> temperatures requires a driver that Windows doesn't expose to normal apps; HWiNFO or LHM provides
++> the sensor access and publishes the values, which NetSpeedTray simply reads. NetSpeedTray never
++> installs or ships a hardware-monitoring driver. Both providers are optional.
+ 
+ ---
+ 
+@@ -297,9 +297,9 @@
+ - **Hybrid (Optimus) laptops** - the NVIDIA GPU is left to sleep: NetSpeedTray reads its temperature and power only while it's already awake, and the hover card marks it **Idle** meanwhile
+ - **°C or °F**, and **Brand / Match text / Custom** colors for the CPU and GPU labels
+ - **Hover card** - today's and this month's data usage on hover, plus CPU, GPU, memory and battery if you like; click to pin; optionally show hardware *only* there
+-- **Temperatures** - CPU: LibreHardwareMonitor web server, then LHM v0.9.4/OpenHardwareMonitor (WMI), then ACPI thermal zones; GPU: LibreHardwareMonitor, then NVIDIA `nvidia-smi`
++- **Temperatures** - CPU: LibreHardwareMonitor web server, then HWiNFO shared memory, then LHM v0.9.4/OpenHardwareMonitor (WMI), then ACPI thermal zones; GPU: LibreHardwareMonitor, then NVIDIA `nvidia-smi`
+ - **Power (Watts)** - CPU (LHM, else Intel RAPL) and GPU (LHM, else NVIDIA, else Intel iGPU RAPL); an opportunistic whole-system figure on laptops running on battery. Desktops can't read true wall power in software, so the Monitor honestly shows the CPU + GPU breakdown
+-- **LibreHardwareMonitor auto-detection** - if LHM (web server on, v0.9.5+) or LHM v0.9.4/OHM is running as admin, it's picked up automatically for temps/power across all vendors
++- **Hardware-monitor auto-detection** - HWiNFO64 CPU Package readings are read through Shared Memory Support; LHM (web server on, v0.9.5+) or LHM v0.9.4/OHM is also detected automatically for temps/power
+ 
+ ### The Monitor
+ - **Overview** - at-a-glance tiles + adaptive sparklines, a network hero card, a context strip, a Data-usage card, and Most connections
+diff -ruN patch_a/NetSpeedTray-2.2.2/src/netspeedtray/constants/locales/en_US.json patch_b/NetSpeedTray-2.2.2/src/netspeedtray/constants/locales/en_US.json
+--- patch_a/NetSpeedTray-2.2.2/src/netspeedtray/constants/locales/en_US.json	2026-12-04 20:01:36.000000000 +0000
++++ patch_b/NetSpeedTray-2.2.2/src/netspeedtray/constants/locales/en_US.json	2026-12-10 13:20:29.991932848 +0000
+@@ -50,8 +50,8 @@
+     "MONITOR_VRAM_LABEL": "Show VRAM usage",
+     "SHOW_MEMORY_LABELS_LABEL": "Show RAM/VRAM labels",
+     "SHOW_HARDWARE_TEMPS_LABEL": "Show CPU/GPU temperature",
+-    "SHOW_HARDWARE_TEMPS_TOOLTIP": "Show temperature next to CPU/GPU usage. Requires LibreHardwareMonitor (run as Administrator) for most systems, or nvidia-smi for NVIDIA GPU temperature.",
+-    "HARDWARE_TEMPS_LIMITATION_NOTE": "Most CPU/GPU temperature and power readings need LibreHardwareMonitor, run as administrator, with Options → Remote Web Server → Run turned on. NetSpeedTray itself never needs admin. NVIDIA GPU temperatures work without it.",
++    "SHOW_HARDWARE_TEMPS_TOOLTIP": "Show temperature next to CPU/GPU usage. CPU Package temperature can come from HWiNFO64 (Shared Memory Support enabled) or LibreHardwareMonitor; NVIDIA GPU temperature can use nvidia-smi.",
++    "HARDWARE_TEMPS_LIMITATION_NOTE": "CPU Package temperature can be read from HWiNFO64 with Settings → Shared Memory Support enabled, or from LibreHardwareMonitor with Options → Remote Web Server → Run enabled. NetSpeedTray itself never needs admin. NVIDIA GPU temperatures work without either tool.",
+     "HARDWARE_TEMPS_SETUP_ACTION": "How to set it up",
+     "LHM_SERVER_OFF_NOTICE": "LibreHardwareMonitor's Remote Web Server is off.",
+     "LHM_SERVER_NO_ANSWER_NOTICE": "LibreHardwareMonitor is running, but nothing answers on port {port}.",
+diff -ruN patch_a/NetSpeedTray-2.2.2/src/netspeedtray/core/hwinfo_shared_memory.py patch_b/NetSpeedTray-2.2.2/src/netspeedtray/core/hwinfo_shared_memory.py
+--- patch_a/NetSpeedTray-2.2.2/src/netspeedtray/core/hwinfo_shared_memory.py	1970-01-01 00:00:00.000000000 +0000
++++ patch_b/NetSpeedTray-2.2.2/src/netspeedtray/core/hwinfo_shared_memory.py	2026-12-10 13:22:00.821585067 +0000
+@@ -0,0 +1,213 @@
++"""Read CPU Package temperature from HWiNFO's read-only shared-memory interface.
++
++HWiNFO must be running with Settings -> Shared Memory Support enabled.  This module
++uses only the Windows API through ctypes; it does not install or load a hardware driver.
++The mapping is opened and closed for each read so a crashed/restarted HWiNFO process does
++not leave a stale section handle pinned in NetSpeedTray.
++"""
++
++from __future__ import annotations
++
++import ctypes
++import logging
++import math
++import struct
++import sys
++import time
++from typing import Optional, Tuple
++
++logger = logging.getLogger("NetSpeedTray.HWiNFO")
++
++_MAPPING_NAME = "Global\\HWiNFO_SENS_SM2"
++_SIGNATURE = b"HWiS"
++_HEADER_SIZE = 48  # revision 1 appends dwPollingPeriod after the original 44-byte header
++_MAX_MAPPING_BYTES = 16 * 1024 * 1024
++_MAX_STALE_SEC = 10.0
++_TEMP_READING_TYPE = 1
++
++
++def _decode_string(data: bytes, offset: int, length: int, *, utf8: bool) -> str:
++    raw = data[offset:offset + length].split(b"\0", 1)[0]
++    encoding = "utf-8" if utf8 else "cp1252"
++    return raw.decode(encoding, errors="replace").strip()
++
++
++def _parse_header(header: bytes) -> Optional[dict]:
++    """Validate and decode the 44-byte SM2 header plus revision-1 polling field."""
++    if len(header) < 44 or header[:4] != _SIGNATURE:
++        return None
++
++    version, revision = struct.unpack_from("<II", header, 4)
++    header_size = 48 if revision >= 1 else 44
++    if len(header) < header_size:
++        return None
++    poll_time = struct.unpack_from("<q", header, 12)[0]
++    polling_period_ms = struct.unpack_from("<I", header, 44)[0] if revision >= 1 else 0
++    sensor_offset, sensor_size, sensor_count, reading_offset, reading_size, reading_count = (
++        struct.unpack_from("<IIIIII", header, 20)
++    )
++
++    if version not in (1, 2):
++        return None
++    # The documented packed layouts are 264/316 bytes for v1 and 392/460 for v2.
++    min_sensor_size, min_reading_size = ((264, 316) if version == 1 else (392, 460))
++    if not (min_sensor_size <= sensor_size <= 4096):
++        return None
++    if not (min_reading_size <= reading_size <= 8192):
++        return None
++    if not (0 < sensor_count <= 4096 and 0 < reading_count <= 100000):
++        return None
++    if sensor_offset < header_size or reading_offset < header_size:
++        return None
++
++    required = max(
++        sensor_offset + sensor_size * sensor_count,
++        reading_offset + reading_size * reading_count,
++    )
++    if required > _MAX_MAPPING_BYTES:
++        return None
++
++    return {
++        "version": version,
++        "revision": revision,
++        "poll_time": poll_time,
++        "polling_period_ms": polling_period_ms,
++        "sensor_offset": sensor_offset,
++        "sensor_size": sensor_size,
++        "sensor_count": sensor_count,
++        "reading_offset": reading_offset,
++        "reading_size": reading_size,
++        "reading_count": reading_count,
++        "required": required,
++    }
++
++
++def _select_cpu_temperature(data: bytes, header: dict) -> Optional[Tuple[float, str]]:
++    """Return (Celsius, sensor label), preferring CPU Package then CPU Core Max.
++
++    Both original and user-overridden names are checked. Version 2 also appends UTF-8
++    copies of the original names, while the original ANSI/user fields remain in place.
++    A reading is accepted only when its parent group identifies a CPU; this prevents a
++    GPU reading with a coincidental "Core" label being mistaken for the CPU (#237).
++    """
++    version = header["version"]
++    sensor_groups = []
++    for index in range(header["sensor_count"]):
++        base = header["sensor_offset"] + index * header["sensor_size"]
++        original = _decode_string(data, base + 8, 128, utf8=False)
++        user = _decode_string(data, base + 0x88, 128, utf8=False)
++        names = [name for name in (user, original) if name]
++        if version >= 2:
++            utf8_original = _decode_string(data, base + 0x108, 128, utf8=True)
++            if utf8_original and utf8_original not in names:
++                names.append(utf8_original)
++        sensor_groups.append(names)
++
++    package: Optional[float] = None
++    core_max: Optional[float] = None
++    for index in range(header["reading_count"]):
++        base = header["reading_offset"] + index * header["reading_size"]
++        reading_type, sensor_index, _reading_id = struct.unpack_from("<III", data, base)
++        if reading_type != _TEMP_READING_TYPE or sensor_index >= len(sensor_groups):
++            continue
++
++        group_names = sensor_groups[sensor_index]
++        if not any(name.upper().startswith("CPU") for name in group_names):
++            continue
++
++        original = _decode_string(data, base + 0x0C, 128, utf8=False)
++        user = _decode_string(data, base + 0x8C, 128, utf8=False)
++        labels = [label for label in (user, original) if label]
++        if version >= 2:
++            utf8_original = _decode_string(data, base + 0x13C, 128, utf8=True)
++            if utf8_original and utf8_original not in labels:
++                labels.append(utf8_original)
++
++        value = struct.unpack_from("<d", data, base + 0x11C)[0]
++        if not math.isfinite(value) or not 0.0 < value < 150.0:
++            continue
++
++        normalized_labels = {label.strip().casefold() for label in labels}
++        if "cpu package" in normalized_labels:
++            package = value if package is None else max(package, value)
++        elif "core max" in normalized_labels:
++            core_max = value if core_max is None else max(core_max, value)
++
++    if package is not None:
++        return package, "CPU Package"
++    if core_max is not None:
++        return core_max, "Core Max"
++    return None
++
++
++class HWiNFOSharedMemoryReader:
++    """Small, non-blocking reader for HWiNFO's SM2 shared-memory mapping."""
++
++    def read_cpu_temperature(self) -> Optional[Tuple[float, str]]:
++        """Return a fresh CPU Package/Core Max temperature, or None if unavailable."""
++        if sys.platform != "win32":
++            return None
++
++        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
++        file_map_read = 0x0004
++
++        open_mapping = kernel32.OpenFileMappingW
++        open_mapping.argtypes = (ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p)
++        open_mapping.restype = ctypes.c_void_p
++
++        map_view = kernel32.MapViewOfFile
++        map_view.argtypes = (
++            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
++            ctypes.c_uint32, ctypes.c_size_t,
++        )
++        map_view.restype = ctypes.c_void_p
++
++        unmap_view = kernel32.UnmapViewOfFile
++        unmap_view.argtypes = (ctypes.c_void_p,)
++        unmap_view.restype = ctypes.c_int
++
++        close_handle = kernel32.CloseHandle
++        close_handle.argtypes = (ctypes.c_void_p,)
++        close_handle.restype = ctypes.c_int
++
++        handle = open_mapping(file_map_read, False, _MAPPING_NAME)
++        if not handle:
++            return None
++
++        view = None
++        try:
++            # A zero length maps the complete existing section. Read only the header first.
++            view = map_view(handle, file_map_read, 0, 0, 0)
++            if not view:
++                return None
++
++            header_bytes = ctypes.string_at(view, _HEADER_SIZE)
++            header = _parse_header(header_bytes)
++            if header is None:
++                return None
++
++            # HWiNFO's timestamp is Unix seconds. A stale mapping is common after the
++            # Free-edition 12-hour shared-memory timeout or an abnormal process exit.
++            age = time.time() - header["poll_time"]
++            # Revision 1 publishes HWiNFO's configured poll period. Allow three cycles
++            # plus a margin, so a user-selected slow poll interval is not misclassified.
++            stale_after = max(
++                _MAX_STALE_SEC,
++                (header["polling_period_ms"] / 1000.0) * 3.0 + 5.0,
++            )
++            if age < -5.0 or age > stale_after:
++                return None
++
++            snapshot = ctypes.string_at(view, header["required"])
++            # Recheck signature/timestamp after copying; reject a section being torn down.
++            fresh_header = _parse_header(snapshot[:_HEADER_SIZE])
++            if fresh_header is None or fresh_header["poll_time"] != header["poll_time"]:
++                return None
++            return _select_cpu_temperature(snapshot, header)
++        except (OSError, ValueError, struct.error, OverflowError) as exc:
++            logger.debug("HWiNFO shared-memory read failed: %s", exc)
++            return None
++        finally:
++            if view:
++                unmap_view(view)
++            close_handle(handle)
+diff -ruN patch_a/NetSpeedTray-2.2.2/src/netspeedtray/core/monitor_thread.py patch_b/NetSpeedTray-2.2.2/src/netspeedtray/core/monitor_thread.py
+--- patch_a/NetSpeedTray-2.2.2/src/netspeedtray/core/monitor_thread.py	2026-12-04 20:01:36.000000000 +0000
++++ patch_b/NetSpeedTray-2.2.2/src/netspeedtray/core/monitor_thread.py	2026-12-10 13:22:39.913756544 +0000
+@@ -39,6 +39,7 @@
+ from netspeedtray import constants
+ from netspeedtray.core import gpu_adapters
+ from netspeedtray.core.lhm_http import LhmGpu, LhmHttpClient, LhmSensor, LhmSnapshot, SourceOutage, gpu_groups
++from netspeedtray.core.hwinfo_shared_memory import HWiNFOSharedMemoryReader
+ from netspeedtray.utils import secret_store
+ from netspeedtray.utils.rdp_utils import is_rdp_session
+ from netspeedtray.utils.network_identity_monitor import NetworkIdentityMonitor
+@@ -341,6 +342,9 @@
+         # primary sensor source. The client's short cache shares one data.json
+         # response across CPU/GPU temperature and power reads in this poll.
+         self._lhm_http = LhmHttpClient()
++        # Optional HWiNFO shared-memory source. It needs no driver of its own: HWiNFO
++        # publishes readings from its already-loaded sensor driver.
++        self._hwinfo = HWiNFOSharedMemoryReader()
+         # Settings > Hardware's port and optional credentials (G2/G3). The password lives in config only
+         # as a DPAPI blob; it is decrypted here, on the polling thread, and only when the blob changes.
+         self._lhm_password_blob: Optional[str] = None
+@@ -2065,12 +2069,14 @@
+         """
+         Polls CPU temperature, trying sources in order:
+           1. LibreHardwareMonitor v0.9.5+ web server (data.json over loopback HTTP, if enabled)
+-          2. LibreHardwareMonitor v0.9.4 / OpenHardwareMonitor WMI  (accurate CPU-die sensor)
+-          3. PDH Thermal Zone Information  (generic ACPI - often a motherboard/ambient zone)
+-          4. WMI MSAcpi_ThermalZoneTemperature  (legacy ACPI fallback)
+-
+-        LHM/OHM is tried FIRST because its CPU-die sensor (CPU Package / Tctl/Tdie) is
+-        the accurate source. The generic ACPI "Thermal Zone" is frequently a
++          2. HWiNFO64 shared memory (CPU Package / Core Max, if enabled)
++          3. LibreHardwareMonitor 0.9.4 / OpenHardwareMonitor WMI (accurate CPU-die sensor)
++          4. PDH Thermal Zone Information (generic ACPI - often a motherboard/ambient zone)
++          5. WMI MSAcpi_ThermalZoneTemperature (legacy ACPI fallback)
++
++        Hardware-monitor sources (LHM and HWiNFO) are tried before generic ACPI because
++        their CPU-die sensor (CPU Package / Core Max / Tctl/Tdie) is the accurate source.
++        The generic ACPI "Thermal Zone" is frequently a
+         motherboard/ambient sensor near room temperature; when it short-circuits ahead
+         of LHM it pins the readout to a flat wrong value (issue #216: stuck at 27°C).
+         The ACPI zones remain as fallbacks so machines without a hardware-monitor tool
+@@ -2085,7 +2091,18 @@
+             return self._log_temp(
+                 snapshot.cpu_temp, "LHM HTTP", snapshot.cpu_temp_sensor or "CPU")
+ 
+-        # 2. LibreHardwareMonitor 0.9.4 / OpenHardwareMonitor WMI.
++        # 2. HWiNFO64 shared memory. This is an optional direct sensor feed; HWiNFO
++        # supplies the hardware-driver access, so NetSpeedTray needs no bundled driver.
++        try:
++            hwinfo_reading = self._hwinfo.read_cpu_temperature()
++            if hwinfo_reading is not None:
++                value, sensor_name = hwinfo_reading
++                if 0.0 < value < 150.0:
++                    return self._log_temp(value, "HWiNFO", sensor_name)
++        except Exception as e:
++            self.logger.debug("HWiNFO CPU temperature read failed: %s", e)
++
++        # 3. LibreHardwareMonitor 0.9.4 / OpenHardwareMonitor WMI.
+         self._init_ohm_wmi()
+         if self._wmi_ohm:
+             try:
+@@ -2132,7 +2149,7 @@
+                 self._wmi_ohm = None
+                 self._ohm_outage.failed(f"CPU temperature query failed: {type(e).__name__}")
+ 
+-        # 2. PDH Thermal Zone Information (generic ACPI; may be motherboard/ambient - #216)
++        # 4. PDH Thermal Zone Information (generic ACPI; may be motherboard/ambient - #216)
+         if win32pdh:
+             if not self._thermal_query:
+                 self._init_thermal_query()
+@@ -2175,7 +2192,7 @@
+                 except Exception as e:
+                     self.logger.debug("Thermal PDH polling error: %s", e)
+ 
+-        # 3. WMI MSAcpi_ThermalZoneTemperature (legacy ACPI fallback)
++        # 5. WMI MSAcpi_ThermalZoneTemperature (legacy ACPI fallback)
+         com_client = _com_client()
+         if com_client is None:
+             return None
+@@ -2225,7 +2242,7 @@
+             self.logger.info(
+                 "Ignoring ACPI thermal zone %s: it reports a fixed %.1f K (%.1f°C) on every poll - "
+                 "a firmware placeholder, not a sensor (#275). No CPU temperature will be shown "
+-                "unless a real source (e.g. LibreHardwareMonitor) is available.",
++                "unless a real source (e.g. HWiNFO or LibreHardwareMonitor) is available.",
+                 key, raw / 10.0, raw / 10.0 - 273.15)
+         return True
+ 
+@@ -2257,7 +2274,7 @@
+         False drops the suffix ("(N/A)" forever on an Intel / AMD GPU without LibreHardwareMonitor);
+         True keeps it, "(N/A)" while a sample is missing.
+ 
+-        Available = a reading this poll (LHM web server, LHM/OHM WMI, an ACPI zone that is not a
++        Available = a reading this poll (LHM web server, HWiNFO shared memory, LHM/OHM WMI, an ACPI zone that is not a
+         placeholder, RAPL, nvidia-smi), or an attached source that has not answered yet: a connected
+         LHM/OHM WMI namespace or RAPL PKG (power, once it has read > 0) for the CPU; nvidia-smi for an
+         NVIDIA GPU, RAPL PP1 (power, once it has read > 0) for an Intel iGPU. Graced and held by
+diff -ruN patch_a/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_cpu_temp_sensor_selection.py patch_b/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_cpu_temp_sensor_selection.py
+--- patch_a/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_cpu_temp_sensor_selection.py	2026-12-04 20:01:36.000000000 +0000
++++ patch_b/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_cpu_temp_sensor_selection.py	2026-12-10 13:19:59.630031012 +0000
+@@ -51,6 +51,9 @@
+     # short-circuit the source under test.
+     t._lhm_http = MagicMock()
+     t._lhm_http.get_snapshot.return_value = None
++    # Isolate tests from a real HWiNFO process on the developer's workstation.
++    t._hwinfo = MagicMock()
++    t._hwinfo.read_cpu_temperature.return_value = None
+     return t
+ 
+ 
+diff -ruN patch_a/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_cpu_temp_source_order.py patch_b/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_cpu_temp_source_order.py
+--- patch_a/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_cpu_temp_source_order.py	2026-12-04 20:01:36.000000000 +0000
++++ patch_b/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_cpu_temp_source_order.py	2026-12-10 13:20:29.991291600 +0000
+@@ -2,9 +2,9 @@
+ Regression tests for CPU-temperature source ORDER (#216, with #237/#275 for the placeholder side).
+ 
+ On #216 a flat ~27 °C ACPI thermal zone (a motherboard/ambient zone, or a firmware placeholder)
+-shadowed LibreHardwareMonitor's correct CPU-package reading, because the ACPI zone was polled
+-first and any in-range value short-circuited the search. LHM/OHM must be asked first; ACPI is only
+-the fallback for machines with no hardware-monitor tool.
++shadowed the hardware monitor's correct CPU-package reading, because the ACPI zone was polled
++first and any in-range value short-circuited the search. LHM and HWiNFO must be asked before ACPI;
++ACPI is only the fallback for machines with no hardware-monitor tool.
+ 
+ The ACPI zone here is deliberately a value that would pass every placeholder check (it moves, and
+ it is not a round kelvin), so these tests pin the ORDER itself, not the placeholder rule.
+@@ -25,6 +25,9 @@
+     # server on the developer's machine answer for the sources under test. Unused before then.
+     t._lhm_http = MagicMock()
+     t._lhm_http.get_snapshot.return_value = None
++    # Isolate tests from a real HWiNFO process on the developer's workstation.
++    t._hwinfo = MagicMock()
++    t._hwinfo.read_cpu_temperature.return_value = None
+     return t
+ 
+ 
+@@ -86,3 +89,24 @@
+          patch("netspeedtray.core.monitor_thread._com_client", return_value=None):
+         assert thread._poll_cpu_temperature() == pytest.approx(27.05)
+         assert thread._wmi_ohm is None   # re-probed on the next poll
++
++
++def test_hwinfo_wins_over_legacy_wmi_and_acpi(thread):
++    """HWiNFO's CPU Package is an accurate hardware reading; legacy sources are fallbacks."""
++    thread._hwinfo.read_cpu_temperature.return_value = (34.0, "CPU Package")
++    thread._wmi_ohm = _lhm_cpu_package(61.0)
++    with patch.object(thread, "_init_ohm_wmi"), \
++         patch("netspeedtray.core.monitor_thread.win32pdh", _acpi_zone(_AMBIENT_ZONE)), \
++         patch("netspeedtray.core.monitor_thread._com_client", return_value=None):
++        assert thread._poll_cpu_temperature() == 34.0
++
++
++def test_lhm_http_keeps_priority_over_hwinfo(thread):
++    """Do not change the existing preferred LHM HTTP source when both are available."""
++    snapshot = MagicMock()
++    snapshot.cpu_temp = 61.0
++    snapshot.cpu_temp_sensor = "CPU Package"
++    thread._lhm_http.get_snapshot.return_value = snapshot
++    thread._hwinfo.read_cpu_temperature.return_value = (34.0, "CPU Package")
++    assert thread._poll_cpu_temperature() == 61.0
++    thread._hwinfo.read_cpu_temperature.assert_not_called()
+diff -ruN patch_a/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_hardware_monitoring.py patch_b/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_hardware_monitoring.py
+--- patch_a/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_hardware_monitoring.py	2026-12-04 20:01:36.000000000 +0000
++++ patch_b/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_hardware_monitoring.py	2026-12-10 13:20:52.073272427 +0000
+@@ -16,6 +16,8 @@
+         # happens to be running on the test machine.
+         thread._lhm_http = MagicMock()
+         thread._lhm_http.get_snapshot.return_value = None
++        thread._hwinfo = MagicMock()
++        thread._hwinfo.read_cpu_temperature.return_value = None
+         return thread
+ 
+     # ------------------------------------------------------------------
+diff -ruN patch_a/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_hwinfo_shared_memory.py patch_b/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_hwinfo_shared_memory.py
+--- patch_a/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_hwinfo_shared_memory.py	1970-01-01 00:00:00.000000000 +0000
++++ patch_b/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_hwinfo_shared_memory.py	2026-12-10 13:21:53.041609544 +0000
+@@ -0,0 +1,110 @@
++"""Tests for the HWiNFO SM2 shared-memory parser and CPU sensor selection."""
++
++import struct
++import time
++
++import pytest
++
++from netspeedtray.core.hwinfo_shared_memory import (
++    HWiNFOSharedMemoryReader,
++    _parse_header,
++    _select_cpu_temperature,
++)
++
++
++def _snapshot(groups, readings, *, version=2, poll_time=None):
++    """Build a small packed SM2 snapshot matching HWiNFO's v1/v2 element layouts."""
++    sensor_size, reading_size = ((264, 316) if version == 1 else (392, 460))
++    sensor_offset = 48
++    reading_offset = sensor_offset + sensor_size * len(groups)
++    reading_count = len(readings)
++    total = reading_offset + reading_size * reading_count
++    data = bytearray(total)
++
++    data[:4] = b"HWiS"
++    struct.pack_into("<IIqIIIIII", data, 4,
++                     version, 1, int(time.time() if poll_time is None else poll_time),
++                     sensor_offset, sensor_size, len(groups),
++                     reading_offset, reading_size, reading_count)
++    struct.pack_into("<I", data, 44, 2000)  # dwPollingPeriod, revision 1
++
++    for index, name in enumerate(groups):
++        base = sensor_offset + index * sensor_size
++        encoded = name.encode("utf-8")
++        if version >= 2:
++            data[base + 0x108:base + 0x108 + len(encoded)] = encoded
++        else:
++            encoded = name.encode("cp1252")
++            data[base + 0x88:base + 0x88 + len(encoded)] = encoded
++
++    for index, (sensor_index, label, value, reading_type) in enumerate(readings):
++        base = reading_offset + index * reading_size
++        struct.pack_into("<III", data, base, reading_type, sensor_index, index)
++        encoded = label.encode("utf-8" if version >= 2 else "cp1252")
++        label_offset = 0x13C if version >= 2 else 0x8C
++        data[base + label_offset:base + label_offset + len(encoded)] = encoded
++        struct.pack_into("<d", data, base + 0x11C, value)
++
++    return bytes(data)
++
++
++def test_v2_prefers_cpu_package_and_ignores_gpu_core():
++    data = _snapshot(
++        ["CPU [#0]: Intel Core Ultra 9 285K: DTS", "GPU [#0]: NVIDIA GeForce RTX 5070"],
++        [(0, "CPU Package", 34.0, 1), (1, "GPU Core", 89.0, 1),
++         (0, "Core Max", 33.0, 1)],
++    )
++    header = _parse_header(data[:48])
++    assert header is not None
++    assert _select_cpu_temperature(data, header) == (34.0, "CPU Package")
++
++
++def test_core_max_is_fallback_when_package_is_missing():
++    data = _snapshot(["CPU [#0]: Intel Core Ultra 9 285K: DTS"],
++                     [(0, "Core Max", 47.0, 1)])
++    header = _parse_header(data[:48])
++    assert _select_cpu_temperature(data, header) == (47.0, "Core Max")
++
++
++def test_gpu_group_is_never_selected_even_if_label_says_core_max():
++    data = _snapshot(["GPU [#0]: NVIDIA GeForce RTX 5070"],
++                     [(0, "Core Max", 91.0, 1)])
++    header = _parse_header(data[:48])
++    assert _select_cpu_temperature(data, header) is None
++
++
++@pytest.mark.parametrize("value", [0.0, -1.0, 150.0, float("nan"), float("inf")])
++def test_invalid_temperature_values_are_ignored(value):
++    data = _snapshot(["CPU [#0]: Intel Core Ultra 9 285K: DTS"],
++                     [(0, "CPU Package", value, 1)])
++    header = _parse_header(data[:48])
++    assert _select_cpu_temperature(data, header) is None
++
++
++def test_non_temperature_reading_is_ignored():
++    data = _snapshot(["CPU [#0]: Intel Core Ultra 9 285K: DTS"],
++                     [(0, "CPU Package", 55.0, 2)])
++    header = _parse_header(data[:48])
++    assert _select_cpu_temperature(data, header) is None
++
++
++def test_v1_layout_is_supported():
++    data = _snapshot(["CPU [#0]: Intel CPU"], [(0, "CPU Package", 42.0, 1)], version=1)
++    header = _parse_header(data[:48])
++    assert header is not None
++    assert _select_cpu_temperature(data, header) == (42.0, "CPU Package")
++
++
++def test_bad_signature_and_bad_element_sizes_are_rejected():
++    data = bytearray(_snapshot(["CPU"], [(0, "CPU Package", 42.0, 1)]))
++    data[0:4] = b"NOPE"
++    assert _parse_header(bytes(data[:48])) is None
++
++    data = bytearray(_snapshot(["CPU"], [(0, "CPU Package", 42.0, 1)]))
++    struct.pack_into("<I", data, 24, 1)  # sensor element size
++    assert _parse_header(bytes(data[:48])) is None
++
++
++def test_reader_is_noop_off_windows(monkeypatch):
++    monkeypatch.setattr("netspeedtray.core.hwinfo_shared_memory.sys.platform", "linux")
++    assert HWiNFOSharedMemoryReader().read_cpu_temperature() is None
+diff -ruN patch_a/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_lhm_source_priority.py patch_b/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_lhm_source_priority.py
+--- patch_a/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_lhm_source_priority.py	2026-12-04 20:01:36.000000000 +0000
++++ patch_b/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_lhm_source_priority.py	2026-12-10 13:21:00.045055393 +0000
+@@ -28,6 +28,9 @@
+ def thread(q_app):
+     t = StatsMonitorThread(interval=0.1)
+     t.logger = MagicMock()
++    # Keep source-order tests independent of a real HWiNFO process on the test host.
++    t._hwinfo = MagicMock()
++    t._hwinfo.read_cpu_temperature.return_value = None
+     return t
+ 
+ 
+diff -ruN patch_a/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_ram_vram_independent.py patch_b/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_ram_vram_independent.py
+--- patch_a/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_ram_vram_independent.py	2026-12-04 20:01:36.000000000 +0000
++++ patch_b/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_ram_vram_independent.py	2026-12-10 13:20:52.073762026 +0000
+@@ -282,6 +282,8 @@
+     t._wmi_ohm = False
+     t._lhm_http = MagicMock()
+     t._lhm_http.get_snapshot.return_value = None
++    t._hwinfo = MagicMock()
++    t._hwinfo.read_cpu_temperature.return_value = None
+     t._gpu_adapters = [RTX, BRD]
+     t._monkeypatch = monkeypatch
+     return t
+diff -ruN patch_a/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_rc2_hardware.py patch_b/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_rc2_hardware.py
+--- patch_a/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_rc2_hardware.py	2026-12-04 20:01:36.000000000 +0000
++++ patch_b/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_rc2_hardware.py	2026-12-10 13:20:52.073972945 +0000
+@@ -48,6 +48,8 @@
+     t._wmi_ohm = False
+     t._lhm_http = MagicMock()
+     t._lhm_http.get_snapshot.return_value = None
++    t._hwinfo = MagicMock()
++    t._hwinfo.read_cpu_temperature.return_value = None
+     return t
+ 
+ 
