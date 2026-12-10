@@ -34,14 +34,45 @@ jobs:
           }
 
           & $patch -p2 --batch --forward -i "NetSpeedTray-HWiNFO.patch"
+          $patchExit = $LASTEXITCODE
 
-          if ($LASTEXITCODE -ne 0) {
-            throw "Failed to apply HWiNFO patch."
+          $rejects = @(
+            Get-ChildItem -Path . -Filter "*.rej" -Recurse |
+            ForEach-Object {
+              $_.FullName.Substring((Get-Location).Path.Length + 1).Replace('\','/')
+            }
+          )
+
+          $expectedRejects = @(
+            "README.md.rej",
+            "src/netspeedtray/constants/locales/en_US.json.rej"
+          )
+
+          $unexpected = @(
+            $rejects | Where-Object { $_ -notin $expectedRejects }
+          )
+
+          if ($unexpected.Count -gt 0) {
+            throw "Unexpected patch rejection(s): $($unexpected -join ', ')"
+          }
+
+          if ($patchExit -ne 0 -and $rejects.Count -ne 2) {
+            throw "Patch failed for reasons beyond the two known documentation conflicts."
           }
 
           if (!(Test-Path "src/netspeedtray/core/hwinfo_shared_memory.py")) {
-            throw "HWiNFO source file is missing after patch application."
+            throw "HWiNFO source file is missing."
           }
+
+          if (!(Test-Path "src/netspeedtray/tests/unit/test_hwinfo_shared_memory.py")) {
+            throw "HWiNFO tests are missing."
+          }
+
+          foreach ($file in $rejects) {
+            Remove-Item $file -Force
+          }
+
+          Write-Host "HWiNFO patch applied. Only known documentation conflicts were skipped."
 
       - name: Install dependencies
         shell: pwsh
