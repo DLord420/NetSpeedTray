@@ -1,0 +1,380 @@
+diff -ruN pawnio_patch_a/NetSpeedTray-2.2.2/PAWNIO_BROKER_TESTING.md pawnio_patch_b/NetSpeedTray-2.2.2/PAWNIO_BROKER_TESTING.md
+--- pawnio_patch_a/NetSpeedTray-2.2.2/PAWNIO_BROKER_TESTING.md	1970-01-01 00:00:00.000000000 +0000
++++ pawnio_patch_b/NetSpeedTray-2.2.2/PAWNIO_BROKER_TESTING.md	2026-12-11 09:39:43.113731608 +0000
+@@ -0,0 +1,36 @@
++# NetSpeedTray CPU broker integration (prototype)
++
++This patch adds an optional CPU-temperature source for the local `NetSpeedTrayCpuBroker`
++Windows service. The service must already be installed and running. During this prototype it
++is configured for Manual startup, so start it from an elevated PowerShell window before
++launching NetSpeedTray:
++
++```powershell
++Start-Service -Name NetSpeedTrayCpuBroker
++```
++
++NetSpeedTray itself runs unelevated. It does **not** open the PawnIO device, load `IntelMSR.bin`,
++or read MSRs. It sends the fixed `GET` request to the local named pipe
++`\\.\pipe\NetSpeedTrayCpuTemp-v1` and validates the returned JSON and sample age. The broker
++returns only CPU Package and Core Max temperatures.
++
++## CPU temperature source order
++
++1. NetSpeedTray CPU broker (local PawnIO service)
++2. LibreHardwareMonitor HTTP
++3. HWiNFO64 shared memory
++4. LibreHardwareMonitor / OpenHardwareMonitor WMI
++5. Windows PDH ACPI thermal zones
++6. Windows ACPI WMI thermal zones
++
++If the broker is stopped or unavailable, NetSpeedTray backs off and continues to the existing
++sensor sources. It does not repeatedly wait on a missing pipe every monitor cycle. The broker
++client has bounded connection and response waits and never changes the service or PawnIO
++configuration.
++
++## Build and test
++
++Use the existing **Build NetSpeedTray with HWiNFO** GitHub Actions workflow. It applies the
++HWiNFO patch and then the PawnIO integration patch, runs the targeted CPU-temperature tests, and
++produces the normal portable ZIP artifact. Keep the existing installed NetSpeedTray files
++untouched during the first test; run the extracted portable build separately.
+diff -ruN pawnio_patch_a/NetSpeedTray-2.2.2/src/netspeedtray/core/monitor_thread.py pawnio_patch_b/NetSpeedTray-2.2.2/src/netspeedtray/core/monitor_thread.py
+--- pawnio_patch_a/NetSpeedTray-2.2.2/src/netspeedtray/core/monitor_thread.py	2026-12-11 09:39:52.334681364 +0000
++++ pawnio_patch_b/NetSpeedTray-2.2.2/src/netspeedtray/core/monitor_thread.py	2026-12-11 09:39:42.855685060 +0000
+@@ -44,6 +44,7 @@
+ from netspeedtray.core.gpu_vendor.reader import source_for_vendor
+ from netspeedtray.core.lhm_http import LhmGpu, LhmHttpClient, LhmSensor, LhmSnapshot, SourceOutage, gpu_groups
+ from netspeedtray.core.hwinfo_shared_memory import HWiNFOSharedMemoryReader
++from netspeedtray.core.pawnio_broker import PawnIOBrokerClient
+ from netspeedtray.utils import secret_store
+ from netspeedtray.utils.rdp_utils import is_rdp_session
+ from netspeedtray.utils.network_identity_monitor import NetworkIdentityMonitor
+@@ -359,6 +360,8 @@
+         # Optional HWiNFO shared-memory source. It needs no driver of its own: HWiNFO
+         # publishes readings from its already-loaded sensor driver.
+         self._hwinfo = HWiNFOSharedMemoryReader()
++        # Optional local broker; it owns PawnIO access and exposes only CPU temperatures.
++        self._pawnio_broker = PawnIOBrokerClient()
+         # Settings > Hardware's port and optional credentials (G2/G3). The password lives in config only
+         # as a DPAPI blob; it is decrypted here, on the polling thread, and only when the blob changes.
+         self._lhm_password_blob: Optional[str] = None
+@@ -2525,13 +2528,14 @@
+     def _poll_cpu_temperature(self) -> Optional[float]:
+         """
+         Polls CPU temperature, trying sources in order:
+-          1. LibreHardwareMonitor v0.9.5+ web server (data.json over loopback HTTP, if enabled)
+-          2. HWiNFO64 shared memory (CPU Package / Core Max, if enabled)
+-          3. LibreHardwareMonitor 0.9.4 / OpenHardwareMonitor WMI (accurate CPU-die sensor)
+-          4. PDH Thermal Zone Information (generic ACPI - often a motherboard/ambient zone)
+-          5. WMI MSAcpi_ThermalZoneTemperature (legacy ACPI fallback)
++          1. NetSpeedTray CPU broker (local PawnIO service; CPU Package / Core Max)
++          2. LibreHardwareMonitor v0.9.5+ web server (data.json over loopback HTTP, if enabled)
++          3. HWiNFO64 shared memory (CPU Package / Core Max, if enabled)
++          4. LibreHardwareMonitor 0.9.4 / OpenHardwareMonitor WMI (accurate CPU-die sensor)
++          5. PDH Thermal Zone Information (generic ACPI - often a motherboard/ambient zone)
++          6. WMI MSAcpi_ThermalZoneTemperature (legacy ACPI fallback)
+ 
+-        Hardware-monitor sources (LHM and HWiNFO) are tried before generic ACPI because
++        Hardware-monitor sources (PawnIO broker, LHM and HWiNFO) are tried before generic ACPI because
+         their CPU-die sensor (CPU Package / Core Max / Tctl/Tdie) is the accurate source.
+         The generic ACPI "Thermal Zone" is frequently a
+         motherboard/ambient sensor near room temperature; when it short-circuits ahead
+@@ -2542,13 +2546,23 @@
+         Note: Modern Intel/AMD CPUs often require a kernel-driver tool
+         (LibreHardwareMonitor, HWiNFO64, etc.) - see the settings note.
+         """
+-        # 1. LibreHardwareMonitor 0.9.5+ HTTP source.
++        # 1. Local NetSpeedTray broker. The service alone accesses PawnIO; this process
++        # receives only the broker's fixed CPU Package / Core Max JSON response.
++        try:
++            broker_reading = self._pawnio_broker.read_cpu_temperature()
++            if broker_reading is not None:
++                value, sensor_name = broker_reading
++                return self._log_temp(value, "PawnIO broker", sensor_name)
++        except Exception as e:
++            self.logger.debug("PawnIO broker CPU temperature read failed: %s", e)
++
++        # 2. LibreHardwareMonitor 0.9.5+ HTTP source.
+         snapshot = self._lhm_http.get_snapshot()
+         if snapshot and snapshot.cpu_temp is not None:
+             return self._log_temp(
+                 snapshot.cpu_temp, "LHM HTTP", snapshot.cpu_temp_sensor or "CPU")
+ 
+-        # 2. HWiNFO64 shared memory. This is an optional direct sensor feed; HWiNFO
++        # 3. HWiNFO64 shared memory. This is an optional direct sensor feed; HWiNFO
+         # supplies the hardware-driver access, so NetSpeedTray needs no bundled driver.
+         try:
+             hwinfo_reading = self._hwinfo.read_cpu_temperature()
+@@ -2559,7 +2573,7 @@
+         except Exception as e:
+             self.logger.debug("HWiNFO CPU temperature read failed: %s", e)
+ 
+-        # 3. LibreHardwareMonitor 0.9.4 / OpenHardwareMonitor WMI.
++        # 4. LibreHardwareMonitor 0.9.4 / OpenHardwareMonitor WMI.
+         self._init_ohm_wmi()
+         if self._wmi_ohm:
+             try:
+@@ -2606,7 +2620,7 @@
+                 self._wmi_ohm = None
+                 self._ohm_outage.failed(f"CPU temperature query failed: {type(e).__name__}")
+ 
+-        # 4. PDH Thermal Zone Information (generic ACPI; may be motherboard/ambient - #216)
++        # 5. PDH Thermal Zone Information (generic ACPI; may be motherboard/ambient - #216)
+         if win32pdh:
+             if not self._thermal_query:
+                 self._init_thermal_query()
+@@ -2649,7 +2663,7 @@
+                 except Exception as e:
+                     self.logger.debug("Thermal PDH polling error: %s", e)
+ 
+-        # 5. WMI MSAcpi_ThermalZoneTemperature (legacy ACPI fallback)
++        # 6. WMI MSAcpi_ThermalZoneTemperature (legacy ACPI fallback)
+         com_client = _com_client()
+         if com_client is None:
+             return None
+diff -ruN pawnio_patch_a/NetSpeedTray-2.2.2/src/netspeedtray/core/pawnio_broker.py pawnio_patch_b/NetSpeedTray-2.2.2/src/netspeedtray/core/pawnio_broker.py
+--- pawnio_patch_a/NetSpeedTray-2.2.2/src/netspeedtray/core/pawnio_broker.py	1970-01-01 00:00:00.000000000 +0000
++++ pawnio_patch_b/NetSpeedTray-2.2.2/src/netspeedtray/core/pawnio_broker.py	2026-12-11 09:39:42.851767665 +0000
+@@ -0,0 +1,157 @@
++"""Read CPU Package / Core Max from the local NetSpeedTray PawnIO broker.
++
++The broker owns all PawnIO access and exposes only a bounded, read-only JSON request
++through a local named pipe. NetSpeedTray never opens the PawnIO device or reads MSRs.
++"""
++from __future__ import annotations
++
++import ctypes
++import json
++import logging
++import math
++import sys
++import time
++from ctypes import wintypes
++from typing import Optional, Tuple
++
++logger = logging.getLogger("NetSpeedTray.PawnIOBroker")
++
++_PIPE_PATH = r"\\.\pipe\NetSpeedTrayCpuTemp-v1"
++_MAX_RESPONSE_BYTES = 4096
++_MAX_SAMPLE_AGE_MS = 3500.0
++_CONNECT_TIMEOUT_MS = 100
++_RESPONSE_TIMEOUT_SEC = 0.25
++_MISSING_PIPE_RETRY_SEC = 5.0
++_TRANSIENT_RETRY_SEC = 1.0
++
++
++def _parse_response(payload: bytes) -> Optional[Tuple[float, str]]:
++    """Return a validated (Celsius, sensor label) pair from one broker JSON line."""
++    try:
++        response = json.loads(payload.decode("utf-8"))
++    except (UnicodeDecodeError, json.JSONDecodeError, TypeError):
++        return None
++    if not isinstance(response, dict) or response.get("ok") is not True:
++        return None
++
++    age_ms = response.get("age_ms")
++    if (isinstance(age_ms, bool) or not isinstance(age_ms, (int, float))
++            or not math.isfinite(age_ms) or age_ms < 0 or age_ms > _MAX_SAMPLE_AGE_MS):
++        return None
++
++    for key, label in (("package_c", "CPU Package"), ("core_max_c", "Core Max")):
++        value = response.get(key)
++        if (isinstance(value, bool) or not isinstance(value, (int, float))
++                or not math.isfinite(value) or not 0.0 < value < 150.0):
++            continue
++        return float(value), label
++    return None
++
++
++class PawnIOBrokerClient:
++    """Small bounded-time client for the broker's one-request/one-response named pipe."""
++
++    def __init__(self) -> None:
++        self._retry_at = 0.0
++
++    @staticmethod
++    def _request() -> bytes:
++        if sys.platform != "win32":
++            return b""
++
++        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
++        handle_type = wintypes.HANDLE
++        invalid_handle = ctypes.c_void_p(-1).value
++
++        wait_named_pipe = kernel32.WaitNamedPipeW
++        wait_named_pipe.argtypes = (wintypes.LPCWSTR, wintypes.DWORD)
++        wait_named_pipe.restype = wintypes.BOOL
++
++        create_file = kernel32.CreateFileW
++        create_file.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
++                                wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, handle_type)
++        create_file.restype = handle_type
++
++        write_file = kernel32.WriteFile
++        write_file.argtypes = (handle_type, wintypes.LPCVOID, wintypes.DWORD,
++                               ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID)
++        write_file.restype = wintypes.BOOL
++
++        peek_named_pipe = kernel32.PeekNamedPipe
++        peek_named_pipe.argtypes = (handle_type, wintypes.LPVOID, wintypes.DWORD,
++                                    ctypes.POINTER(wintypes.DWORD),
++                                    ctypes.POINTER(wintypes.DWORD),
++                                    ctypes.POINTER(wintypes.DWORD))
++        peek_named_pipe.restype = wintypes.BOOL
++
++        read_file = kernel32.ReadFile
++        read_file.argtypes = (handle_type, wintypes.LPVOID, wintypes.DWORD,
++                              ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID)
++        read_file.restype = wintypes.BOOL
++
++        close_handle = kernel32.CloseHandle
++        close_handle.argtypes = (handle_type,)
++        close_handle.restype = wintypes.BOOL
++
++        if not wait_named_pipe(_PIPE_PATH, _CONNECT_TIMEOUT_MS):
++            error = ctypes.get_last_error()
++            raise OSError(error, "PawnIO broker pipe is not available")
++
++        handle = create_file(_PIPE_PATH, 0x80000000 | 0x40000000, 0, None, 3, 0, None)
++        if handle is None or handle == invalid_handle:
++            error = ctypes.get_last_error()
++            raise OSError(error, "Could not open PawnIO broker pipe")
++
++        try:
++            request = ctypes.create_string_buffer(b"GET\n")
++            written = wintypes.DWORD()
++            if not write_file(handle, request, 4, ctypes.byref(written), None) or written.value != 4:
++                error = ctypes.get_last_error()
++                raise OSError(error, "Could not send request to PawnIO broker")
++
++            deadline = time.monotonic() + _RESPONSE_TIMEOUT_SEC
++            response = bytearray()
++            while time.monotonic() < deadline:
++                available = wintypes.DWORD()
++                if not peek_named_pipe(handle, None, 0, None, ctypes.byref(available), None):
++                    error = ctypes.get_last_error()
++                    raise OSError(error, "Could not read PawnIO broker pipe")
++                if available.value:
++                    count = min(available.value, _MAX_RESPONSE_BYTES - len(response))
++                    if count <= 0:
++                        raise ValueError("PawnIO broker response exceeded its size limit")
++                    buffer = ctypes.create_string_buffer(count)
++                    received = wintypes.DWORD()
++                    if not read_file(handle, buffer, count, ctypes.byref(received), None):
++                        error = ctypes.get_last_error()
++                        raise OSError(error, "Could not receive PawnIO broker response")
++                    response.extend(buffer.raw[:received.value])
++                    if b"\n" in response:
++                        return bytes(response.split(b"\n", 1)[0])
++                else:
++                    time.sleep(0.005)
++            raise TimeoutError("PawnIO broker did not respond within the time limit")
++        finally:
++            close_handle(handle)
++
++    def read_cpu_temperature(self) -> Optional[Tuple[float, str]]:
++        """Return a fresh broker temperature, or None when the broker is unavailable."""
++        if sys.platform != "win32":
++            return None
++        now = time.monotonic()
++        if now < self._retry_at:
++            return None
++        try:
++            payload = self._request()
++            reading = _parse_response(payload)
++            if reading is None:
++                self._retry_at = now + _TRANSIENT_RETRY_SEC
++                return None
++            self._retry_at = 0.0
++            return reading
++        except (OSError, TimeoutError, ValueError) as exc:
++            # The service is optional. Back off when it is stopped or restarting so the
++            # monitor's one-second loop never repeatedly waits on a missing pipe.
++            self._retry_at = now + _MISSING_PIPE_RETRY_SEC
++            logger.debug("PawnIO broker is unavailable: %s", exc)
++            return None
+diff -ruN pawnio_patch_a/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_pawnio_broker.py pawnio_patch_b/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_pawnio_broker.py
+--- pawnio_patch_a/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_pawnio_broker.py	1970-01-01 00:00:00.000000000 +0000
++++ pawnio_patch_b/NetSpeedTray-2.2.2/src/netspeedtray/tests/unit/test_pawnio_broker.py	2026-12-11 09:39:43.110525648 +0000
+@@ -0,0 +1,81 @@
++"""Tests for the PawnIO broker protocol parser and CPU-temperature source priority."""
++import json
++from unittest.mock import MagicMock
++
++import pytest
++
++from netspeedtray.core.pawnio_broker import PawnIOBrokerClient, _parse_response
++from netspeedtray.core.monitor_thread import StatsMonitorThread
++
++
++def _payload(**overrides):
++    response = {
++        "ok": True,
++        "package_c": 42.0,
++        "core_max_c": 45.0,
++        "age_ms": 700.0,
++        "sampled_at_utc": "2026-12-11T12:00:00Z",
++        "error": None,
++    }
++    response.update(overrides)
++    return json.dumps(response).encode("utf-8")
++
++
++def test_prefers_cpu_package_over_core_max():
++    assert _parse_response(_payload()) == (42.0, "CPU Package")
++
++
++def test_uses_core_max_when_package_is_unavailable():
++    assert _parse_response(_payload(package_c=None)) == (45.0, "Core Max")
++
++
++@pytest.mark.parametrize("payload", [
++    b"",
++    b"not-json",
++    _payload(ok=False, error="No fresh sample"),
++    _payload(age_ms=None),
++    _payload(age_ms=3500.1),
++    _payload(age_ms=-1),
++    _payload(package_c=None, core_max_c=None),
++])
++def test_rejects_unavailable_stale_or_invalid_responses(payload):
++    assert _parse_response(payload) is None
++
++
++@pytest.mark.parametrize("invalid_package", [0, 150, "42", float("nan")])
++def test_falls_back_to_core_max_when_package_value_is_invalid(invalid_package):
++    assert _parse_response(_payload(package_c=invalid_package)) == (45.0, "Core Max")
++
++
++def test_client_is_inert_off_windows(monkeypatch):
++    monkeypatch.setattr("netspeedtray.core.pawnio_broker.sys.platform", "linux")
++    assert PawnIOBrokerClient().read_cpu_temperature() is None
++
++
++@pytest.fixture
++def monitor_thread(q_app):
++    thread = StatsMonitorThread(interval=0.1)
++    thread.logger = MagicMock()
++    thread._pawnio_broker = MagicMock()
++    thread._lhm_http = MagicMock()
++    thread._hwinfo = MagicMock()
++    return thread
++
++
++def test_broker_is_preferred_when_available(monitor_thread):
++    monitor_thread._pawnio_broker.read_cpu_temperature.return_value = (33.0, "CPU Package")
++    monitor_thread._lhm_http.get_snapshot.return_value = MagicMock(cpu_temp=61.0,
++                                                                    cpu_temp_sensor="CPU Package")
++    monitor_thread._hwinfo.read_cpu_temperature.return_value = (34.0, "CPU Package")
++
++    assert monitor_thread._poll_cpu_temperature() == 33.0
++    monitor_thread._lhm_http.get_snapshot.assert_not_called()
++    monitor_thread._hwinfo.read_cpu_temperature.assert_not_called()
++
++
++def test_existing_sources_remain_fallbacks_when_broker_is_unavailable(monitor_thread):
++    monitor_thread._pawnio_broker.read_cpu_temperature.return_value = None
++    monitor_thread._lhm_http.get_snapshot.return_value = MagicMock(cpu_temp=61.0,
++                                                                    cpu_temp_sensor="CPU Package")
++
++    assert monitor_thread._poll_cpu_temperature() == 61.0
