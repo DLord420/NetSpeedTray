@@ -1,0 +1,55 @@
+name: Build PawnIO CPU Temperature Broker (prototype)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Extract broker source archive
+        shell: pwsh
+        run: |
+          if (!(Test-Path 'PawnIO-CpuBroker-Source.zip')) { throw 'PawnIO-CpuBroker-Source.zip is missing from the repository root.' }
+          Expand-Archive -Path PawnIO-CpuBroker-Source.zip -DestinationPath .broker-src -Force
+
+      - name: Publish self-contained x64 service
+        shell: pwsh
+        run: |
+          dotnet publish .broker-src/pawnio-broker/NetSpeedTrayCpuBroker.csproj `
+            --configuration Release `
+            --runtime win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            --output publish
+
+      - name: Assemble test package
+        shell: pwsh
+        run: |
+          Copy-Item .broker-src/pawnio-broker/Install.ps1 publish/Install.ps1
+          Copy-Item .broker-src/pawnio-broker/Uninstall.ps1 publish/Uninstall.ps1
+          Copy-Item .broker-src/pawnio-broker/Test-Broker.ps1 publish/Test-Broker.ps1
+          Copy-Item .broker-src/pawnio-broker/README.md publish/README.md
+          Copy-Item .broker-src/pawnio-broker/NOTICE.md publish/NOTICE.md
+          if (Test-Path publish/IntelMSR.bin) { throw 'IntelMSR.bin must not be bundled in the artifact.' }
+          Compress-Archive -Path publish/* -DestinationPath NetSpeedTrayCpuBroker-Prototype.zip -CompressionLevel Optimal
+
+      - name: Upload test package
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetSpeedTrayCpuBroker-Prototype
+          path: NetSpeedTrayCpuBroker-Prototype.zip
+          if-no-files-found: error
+          retention-days: 14
