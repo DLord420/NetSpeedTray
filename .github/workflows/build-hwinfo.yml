@@ -75,6 +75,31 @@ jobs:
           $global:LASTEXITCODE = 0
           Write-Host "HWiNFO patch applied. Only known documentation conflicts were skipped."
 
+      - name: Apply PawnIO broker integration patch
+        shell: pwsh
+        run: |
+          $patch = "$env:ProgramFiles\Git\usr\bin\patch.exe"
+
+          if (!(Test-Path "NetSpeedTray-PawnIO.patch")) {
+            throw "PawnIO integration patch was not found."
+          }
+
+          & $patch -p2 --batch --forward -i "NetSpeedTray-PawnIO.patch"
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "PawnIO integration patch failed."
+          }
+
+          if (!(Test-Path "src/netspeedtray/core/pawnio_broker.py")) {
+            throw "PawnIO broker client source is missing."
+          }
+
+          if (!(Test-Path "src/netspeedtray/tests/unit/test_pawnio_broker.py")) {
+            throw "PawnIO broker tests are missing."
+          }
+
+          Write-Host "PawnIO broker integration patch applied."
+
       - name: Install dependencies
         shell: pwsh
         run: |
@@ -89,6 +114,20 @@ jobs:
           .\.venv\Scripts\python.exe -m compileall -q src
           if ($LASTEXITCODE -ne 0) {
             throw "Python syntax check failed."
+          }
+
+      - name: Run CPU temperature regression tests
+        shell: pwsh
+        run: |
+          .\.venv\Scripts\python.exe -m pytest -q `
+            src\netspeedtray\tests\unit\test_pawnio_broker.py `
+            src\netspeedtray\tests\unit\test_cpu_temp_source_order.py `
+            src\netspeedtray\tests\unit\test_cpu_temp_sensor_selection.py `
+            src\netspeedtray\tests\unit\test_lhm_source_priority.py `
+            src\netspeedtray\tests\unit\test_hwinfo_shared_memory.py
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "CPU temperature regression tests failed."
           }
 
       - name: Build executable
