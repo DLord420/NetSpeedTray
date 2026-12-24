@@ -1,0 +1,85 @@
+name: Build NetSpeedTray with PawnIO broker
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install -r dev-requirements.txt
+
+      - name: Check Python syntax
+        shell: pwsh
+        run: |
+          python -m compileall -q src
+          if ($LASTEXITCODE -ne 0) {
+            throw "Python syntax check failed."
+          }
+
+      - name: Run CPU temperature regression tests
+        shell: pwsh
+        run: |
+          python -m pytest -q `
+            src\netspeedtray\tests\unit\test_pawnio_broker.py `
+            src\netspeedtray\tests\unit\test_hwinfo_shared_memory.py `
+            src\netspeedtray\tests\unit\test_cpu_temp_source_order.py `
+            src\netspeedtray\tests\unit\test_cpu_temp_sensor_selection.py `
+            src\netspeedtray\tests\unit\test_lhm_source_priority.py
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "CPU temperature regression tests failed."
+          }
+
+      - name: Build executable
+        shell: cmd
+        run: build\build-exe-only.bat
+
+      - name: Build portable ZIP
+        shell: cmd
+        run: |
+          set NST_SKIP_INSTALLER=1
+          build\build.bat
+
+      - name: Show PyInstaller build log
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path "build/build_log.txt") {
+            Get-Content "build/build_log.txt" -Tail 200
+          } else {
+            Write-Host "Build log was not found."
+          }
+
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetSpeedTray-PawnIO-2.2.3-Windows
+          path: build/exe/NetSpeedTray-v*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload portable ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetSpeedTray-PawnIO-2.2.3-Portable
+          path: dist/NetSpeedTray-*/*.zip
+          if-no-files-found: error
+          retention-days: 14
