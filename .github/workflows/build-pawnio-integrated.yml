@@ -25,14 +25,15 @@ jobs:
       - name: Install dependencies
         shell: pwsh
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
-          python -m pip install -r dev-requirements.txt
+          python -m venv .venv
+          .\\.venv\\Scripts\\python.exe -m pip install --upgrade pip
+          .\\.venv\\Scripts\\python.exe -m pip install -r requirements.txt
+          .\\.venv\\Scripts\\python.exe -m pip install -r dev-requirements.txt
 
       - name: Check Python syntax
         shell: pwsh
         run: |
-          python -m compileall -q src
+          .\\.venv\\Scripts\\python.exe -m compileall -q src
           if ($LASTEXITCODE -ne 0) {
             throw "Python syntax check failed."
           }
@@ -40,7 +41,7 @@ jobs:
       - name: Run CPU temperature regression tests
         shell: pwsh
         run: |
-          python -m pytest -q `
+          .\\.venv\\Scripts\\python.exe -m pytest -q `
             src\netspeedtray\tests\unit\test_pawnio_broker.py `
             src\netspeedtray\tests\unit\test_hwinfo_shared_memory.py `
             src\netspeedtray\tests\unit\test_cpu_temp_source_order.py `
