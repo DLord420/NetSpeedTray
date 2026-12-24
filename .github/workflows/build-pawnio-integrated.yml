@@ -2,6 +2,9 @@ name: Build NetSpeedTray with PawnIO broker
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - pawnio-broker-2.2.3
 
 permissions:
   contents: read
