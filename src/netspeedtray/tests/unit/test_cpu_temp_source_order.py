@@ -23,6 +23,10 @@ def thread(q_app):
     t.logger = MagicMock()
     # Forward-compatible with the LHM-over-HTTP source (#187 / PR #276): never let a real LHM web
     # server on the developer's machine answer for the sources under test. Unused before then.
+    t._pawnio_broker = MagicMock()
+    t._pawnio_broker.read_cpu_temperature.return_value = None
+    t._hwinfo = MagicMock()
+    t._hwinfo.read_cpu_temperature.return_value = None
     t._lhm_http = MagicMock()
     t._lhm_http.get_snapshot.return_value = None
     return t
