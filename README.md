@@ -170,7 +170,7 @@ Double-click the widget (or pick **Show Monitor** from the right-click menu) for
 
 **Utilization is always free.** CPU, RAM, and VRAM **usage** read natively through Windows performance counters and psutil. GPU usage comes from your card maker's own library where it can - NVIDIA, AMD, or Intel Arc - so it matches their tool, with Windows' counter as the fallback (Intel integrated graphics stay on it). No admin, no helper, all vendors. That part just works. If a discrete NVIDIA or AMD card has to fall back to Windows' counter while hardware-accelerated GPU scheduling is on, the hover card says so - that counter can read low then.
 
-**Temperatures and power are the nuanced bit.** NetSpeedTray reads what Windows and your drivers expose on their own, and when [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) (LHM) is running it prefers LHM's sensors, which are the accurate ones for CPU temperature. Whether you need LHM depends on your hardware:
+**Temperatures and power are the nuanced bit.** NetSpeedTray reads what Windows and your drivers expose on their own. In this fork, CPU temperature sources are tried in this order: the optional NetSpeedTray PawnIO broker, HWiNFO shared memory, LibreHardwareMonitor (LHM), then Windows ACPI. The broker is a separate local Windows service; the app itself remains unelevated. GPU readings continue to use the card maker's library where available.
 
 | Reading | Works natively (no helper, no admin) | Needs LHM (run as admin) for full coverage |
 |---|---|---|
@@ -192,10 +192,11 @@ Double-click the widget (or pick **Show Monitor** from the right-click menu) for
 
 On a hybrid (Optimus) laptop, the NVIDIA GPU's temperature and power show while it's awake - NetSpeedTray lets it sleep rather than wake it to read them.
 
-> NetSpeedTray itself **never runs as admin and never ships a kernel driver.** Reading CPU/GPU die
-> temperatures requires a driver that Windows doesn't expose to normal apps; LHM provides that driver and
-> publishes the values, which NetSpeedTray simply reads - from LHM's local web server on v0.9.5 and newer
-> (`127.0.0.1` only, never through a proxy), or over WMI on v0.9.4 and older. Your choice, fully optional.
+> NetSpeedTray's GUI **never runs as admin and never opens the PawnIO device**. This fork's optional
+> `NetSpeedTrayCpuBroker` Windows service runs separately as LocalSystem, uses the already-installed
+> PawnIO driver for read-only MSR access, and exposes only CPU Package / Core Max over a local named pipe.
+> The broker does not bundle or modify the PawnIO driver or its device permissions. HWiNFO shared memory
+> and the existing LHM/ACPI sources remain available as fallbacks. See [PAWNIO_BROKER_TESTING.md](PAWNIO_BROKER_TESTING.md).
 
 ---
 
@@ -304,7 +305,7 @@ You probably grabbed an unsigned dev build. The official releases ([Setup.exe / 
 - **GPU picker** - on a PC with two or more GPUs, choose which one the widget shows (Automatic follows the busiest); the hover card lists **every GPU** with its own usage and memory, plus temperature and power where you've turned them on
 - **Hybrid (Optimus) laptops** - the NVIDIA GPU is left to sleep: NetSpeedTray reads its temperature and power only while it's already awake, and the hover card marks it **Idle** meanwhile
 - **°C or °F**, and **Brand / Match text / Custom** colors for the CPU and GPU labels
-- **Temperatures** - CPU: LibreHardwareMonitor web server, then LHM v0.9.4/OpenHardwareMonitor (WMI), then ACPI thermal zones; GPU: LibreHardwareMonitor, then the card maker's library (NVIDIA, AMD, Intel Arc), then NVIDIA `nvidia-smi`
+- **Temperatures** - CPU: PawnIO broker, HWiNFO shared memory, LibreHardwareMonitor web server/WMI, then ACPI thermal zones; GPU: LibreHardwareMonitor, then the card maker's library (NVIDIA, AMD, Intel Arc), then NVIDIA `nvidia-smi`
 - **Power (Watts)** - CPU (LHM, else Intel's built-in counter) and GPU (LHM, else the card maker's library - NVIDIA, AMD, Intel Arc - else NVIDIA's `nvidia-smi`, else Intel's integrated GPU); a whole-system figure on laptops running on battery. Desktops can't read true wall power in software, so the Monitor shows the CPU + GPU breakdown
 
 ### The Monitor
