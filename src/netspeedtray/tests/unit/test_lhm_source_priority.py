@@ -28,6 +28,10 @@ def _lhm(snapshot):
 def thread(q_app):
     t = StatsMonitorThread(interval=0.1)
     t.logger = MagicMock()
+    t._pawnio_broker = MagicMock()
+    t._pawnio_broker.read_cpu_temperature.return_value = None
+    t._hwinfo = MagicMock()
+    t._hwinfo.read_cpu_temperature.return_value = None
     return t
 
 
