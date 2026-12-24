@@ -49,6 +49,10 @@ def thread(q_app):
     # These tests isolate the legacy WMI/ACPI selection paths. A real LHM web
     # server may be running on a developer's machine, so never let HTTP data
     # short-circuit the source under test.
+    t._pawnio_broker = MagicMock()
+    t._pawnio_broker.read_cpu_temperature.return_value = None
+    t._hwinfo = MagicMock()
+    t._hwinfo.read_cpu_temperature.return_value = None
     t._lhm_http = MagicMock()
     t._lhm_http.get_snapshot.return_value = None
     return t
