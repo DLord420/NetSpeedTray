@@ -43,6 +43,8 @@ from netspeedtray.core import gpu_adapters
 from netspeedtray.core import gpu_vendor
 from netspeedtray.core.gpu_vendor.reader import source_for_vendor
 from netspeedtray.core.lhm_http import LhmGpu, LhmHttpClient, LhmSensor, LhmSnapshot, SourceOutage, gpu_groups
+from netspeedtray.core.hwinfo_shared_memory import HWiNFOSharedMemoryReader
+from netspeedtray.core.pawnio_broker import PawnIOBrokerClient
 from netspeedtray.utils import secret_store
 from netspeedtray.utils.rdp_utils import is_rdp_session
 from netspeedtray.utils.network_identity_monitor import NetworkIdentityMonitor
@@ -355,6 +357,10 @@ class StatsMonitorThread(QThread):
         # primary sensor source. The client's short cache shares one data.json
         # response across CPU/GPU temperature and power reads in this poll.
         self._lhm_http = LhmHttpClient()
+        # Optional local CPU-temperature sources. The broker owns PawnIO access;
+        # HWiNFO is a read-only shared-memory fallback when it is running.
+        self._hwinfo = HWiNFOSharedMemoryReader()
+        self._pawnio_broker = PawnIOBrokerClient()
         # Settings > Hardware's port and optional credentials (G2/G3). The password lives in config only
         # as a DPAPI blob; it is decrypted here, on the polling thread, and only when the blob changes.
         self._lhm_password_blob: Optional[str] = None
@@ -2521,13 +2527,15 @@ class StatsMonitorThread(QThread):
     def _poll_cpu_temperature(self) -> Optional[float]:
         """
         Polls CPU temperature, trying sources in order:
-          1. LibreHardwareMonitor v0.9.5+ web server (data.json over loopback HTTP, if enabled)
-          2. LibreHardwareMonitor v0.9.4 / OpenHardwareMonitor WMI  (accurate CPU-die sensor)
-          3. PDH Thermal Zone Information  (generic ACPI - often a motherboard/ambient zone)
-          4. WMI MSAcpi_ThermalZoneTemperature  (legacy ACPI fallback)
+          1. NetSpeedTray CPU broker (local PawnIO service; CPU Package / Core Max)
+          2. HWiNFO shared memory (CPU Package / Core Max, if enabled)
+          3. LibreHardwareMonitor v0.9.5+ web server (data.json over loopback HTTP, if enabled)
+          4. LibreHardwareMonitor v0.9.4 / OpenHardwareMonitor WMI (accurate CPU-die sensor)
+          5. PDH Thermal Zone Information (generic ACPI - often a motherboard/ambient zone)
+          6. WMI MSAcpi_ThermalZoneTemperature (legacy ACPI fallback)
 
-        LHM/OHM is tried FIRST because its CPU-die sensor (CPU Package / Tctl/Tdie) is
-        the accurate source. The generic ACPI "Thermal Zone" is frequently a
+        The broker and HWiNFO are preferred when available; otherwise LHM/OHM is tried
+        because its CPU-die sensor (CPU Package / Tctl/Tdie) is the accurate source. The generic ACPI "Thermal Zone" is frequently a
         motherboard/ambient sensor near room temperature; when it short-circuits ahead
         of LHM it pins the readout to a flat wrong value (issue #216: stuck at 27°C).
         The ACPI zones remain as fallbacks so machines without a hardware-monitor tool
@@ -2536,7 +2544,27 @@ class StatsMonitorThread(QThread):
         Note: Modern Intel/AMD CPUs often require a kernel-driver tool
         (LibreHardwareMonitor, HWiNFO64, etc.) - see the settings note.
         """
-        # 1. LibreHardwareMonitor 0.9.5+ HTTP source.
+        # 1. Local NetSpeedTray broker. Only the broker service opens PawnIO;
+        # this process receives its fixed, read-only CPU Package / Core Max response.
+        try:
+            broker_reading = self._pawnio_broker.read_cpu_temperature()
+            if broker_reading is not None:
+                value, sensor_name = broker_reading
+                return self._log_temp(value, "PawnIO broker", sensor_name)
+        except Exception as e:
+            self.logger.debug("PawnIO broker CPU temperature read failed: %s", e)
+
+        # 2. HWiNFO shared memory. HWiNFO supplies its own sensor access; this reader
+        # only opens the published mapping and never loads a driver.
+        try:
+            hwinfo_reading = self._hwinfo.read_cpu_temperature()
+            if hwinfo_reading is not None:
+                value, sensor_name = hwinfo_reading
+                return self._log_temp(value, "HWiNFO", sensor_name)
+        except Exception as e:
+            self.logger.debug("HWiNFO CPU temperature read failed: %s", e)
+
+        # 3. LibreHardwareMonitor 0.9.5+ HTTP source.
         snapshot = self._lhm_http.get_snapshot()
         if snapshot and snapshot.cpu_temp is not None:
             return self._log_temp(
@@ -2589,7 +2617,7 @@ class StatsMonitorThread(QThread):
                 self._wmi_ohm = None
                 self._ohm_outage.failed(f"CPU temperature query failed: {type(e).__name__}")
 
-        # 2. PDH Thermal Zone Information (generic ACPI; may be motherboard/ambient - #216)
+        # 5. PDH Thermal Zone Information (generic ACPI; may be motherboard/ambient - #216)
         if win32pdh:
             if not self._thermal_query:
                 self._init_thermal_query()
@@ -2598,7 +2626,7 @@ class StatsMonitorThread(QThread):
                     win32pdh.CollectQueryData(self._thermal_query)
                     readings = []
 
-                    # 2a. High Precision Temperature (preferred)
+                    # 5a. High Precision Temperature (preferred)
                     for handle in self._thermal_hp_counters:
                         try:
                             _, val = win32pdh.GetFormattedCounterValue(handle, win32pdh.PDH_FMT_DOUBLE)
@@ -2614,7 +2642,7 @@ class StatsMonitorThread(QThread):
                                     readings.append(val)
                         except: continue
 
-                    # 2b. Standard Temperature counter (fallback)
+                    # 5b. Standard Temperature counter (fallback)
                     if not readings:
                         for handle in self._thermal_counters:
                             try:
@@ -2632,7 +2660,7 @@ class StatsMonitorThread(QThread):
                 except Exception as e:
                     self.logger.debug("Thermal PDH polling error: %s", e)
 
-        # 3. WMI MSAcpi_ThermalZoneTemperature (legacy ACPI fallback)
+        # 6. WMI MSAcpi_ThermalZoneTemperature (legacy ACPI fallback)
         com_client = _com_client()
         if com_client is None:
             return None
