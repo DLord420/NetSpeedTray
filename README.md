@@ -177,12 +177,14 @@ Double-click the widget (or pick **Show Monitor** from the right-click menu) for
 | CPU / GPU / RAM / VRAM **usage %** | ✅ always | - |
 | **GPU temperature** | ✅ NVIDIA, AMD and Intel Arc, from the card maker's library where the driver provides it (NVIDIA falls back to `nvidia-smi`) | Older AMD cards (before Overdrive 8), and AMD or Arc GPUs in a hybrid laptop |
 | **GPU power** | ✅ NVIDIA, AMD, Intel Arc + Intel iGPU, where the driver provides it | Older AMD cards, and AMD or Arc GPUs in a hybrid laptop |
-| **CPU temperature** | ⚠️ only if your motherboard reports it to Windows | AMD Ryzen, and boards that don't |
+| **CPU temperature** | ⚠️ only if your motherboard reports it to Windows; this fork also supports the optional PawnIO broker on compatible Intel CPUs | AMD Ryzen, and boards that don't (unless using another supported sensor source) |
 | **CPU power** | ✅ Intel | AMD CPUs |
 
 **In plain terms:** with an **NVIDIA**, recent **AMD** or **Intel Arc** graphics card and an **Intel** CPU you'll see most temps and power without installing anything. If you have an **AMD CPU**, accurate CPU temperature and power realistically need LHM.
 
 **To turn on LHM:** **Settings → Hardware → How to set it up** walks you through it and ticks each step off.
+
+**To use the PawnIO broker (this fork):** install the separate `NetSpeedTrayCpuBroker` service using the supplied broker package, leave its startup type set to **Automatic**, and keep the existing PawnIO driver installed. The service reads CPU Package / Core Max through read-only MSR access; NetSpeedTray's GUI only reads the local named pipe. The broker is optional and the existing HWiNFO, LHM and ACPI fallbacks remain available.
 1. Install **[LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/latest)** (v0.9.5 or newer) and run it **as Administrator**.
 2. In LHM, turn on **Options → Remote Web Server → Run** (port 8085). NetSpeedTray finds it on its own, and temps and power across all vendors light up. If you turn on LHM's authentication, enter the same user name and password in **Settings → Hardware**.
 
